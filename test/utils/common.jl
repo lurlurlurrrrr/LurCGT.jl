@@ -323,12 +323,14 @@ function validate_crystal_generators(rep::LurCGT.Irep{S,NL,NZ},
     weights = ordered_zvalues(rep)
     n = length(weights)
     context = "$S $(rep.qlabel)"
+    # Each column is a z-operator's diagonal; full rank makes its coefficients unique.
     Z = FT[weights[k][a] for k in 1:n, a in 1:NZ]
     full_rank = n >= NZ && all(abs.(diag(qr(Z).R)) .> rtol*norm(Z))
     reference === nothing || size(reference) == (NL,NZ) ||
         throw(ArgumentError("$context: wrong reference coefficient dimensions"))
     full_rank || reference !== nothing ||
         error("$context: insufficient weight rank for generator coefficients")
+    # lowering_matrix includes the metric conversion, so its ordinary adjoint raises.
     matrices = [lowering_matrix(rep,i,FT) for i in 1:NL]
     coefficients = Matrix{FT}(undef,NL,NZ)
     for i in 1:NL
@@ -342,15 +344,18 @@ function validate_crystal_generators(rep::LurCGT.Irep{S,NL,NZ},
                     error("$context node $i: incorrect weight shift at $w entry ($r,$c)")
             end
         end
+        # Use [Lᵢ†, Lᵢ]: reversing the commutator would negate the z-coefficients.
         m = matrices[i]; H = m'*m-m*m'; h = diag(H)
         scale = 2norm(m)^2
         check_generator_residual(H-spdiagm(0=>h),scale,"$context node $i diagonal self-commutator";atol,rtol)
+        # Fit Hᵢ = Σₐ cₐ Zₐ. Rank-deficient irreps can only check supplied coefficients.
         c = full_rank ? Z \ h : FT.(reference[i,:])
         if reference !== nothing
             expected_c = FT.(reference[i,:])
             check_generator_residual(c-expected_c,max(norm(c),norm(expected_c)),"$context node $i reference coefficients";atol,rtol)
         end
         check_generator_residual(Z*c-h,max(norm(Z)*norm(c),norm(h)),"$context node $i z-coefficient fit";atol,rtol)
+        # Anchor the scale to coroot eigenvalues; a z-fit alone permits rescaled generators.
         expected = FT[LurCGT.getqlabel(S,w)[i] for w in weights]
         check_generator_residual(h-expected,max(scale,norm(expected)),"$context node $i coroot normalization";atol,rtol)
         coefficients[i,:] = c
@@ -358,8 +363,10 @@ function validate_crystal_generators(rep::LurCGT.Irep{S,NL,NZ},
     for i in 1:NL, j in 1:NL
         i == j && continue
         x,y = matrices[i],matrices[j]
+        # Distinct simple-root raising/lowering pairs must commute.
         check_generator_residual(x'*y-y*x',2norm(x)*norm(y),"$context nodes ($i,$j) mixed commutator";atol,rtol)
         aij = LurCGT.getqlabel(S,Tuple(LurCGT.getdz(S,j)))[i]
+        # The Cartan entry fixes the Serre relation: ad(Lᵢ)^(1-aᵢⱼ)(Lⱼ) = 0.
         R = y; scale = norm(y)
         for _ in 1:1-aij
             R = x*R-R*x

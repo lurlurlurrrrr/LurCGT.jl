@@ -548,7 +548,7 @@ function run_fixedint_cgt_chunk(::Type{S},
         )
     else
         path = fixedint_catalog_path(S, RT; base_dir=base_dir)
-        isfile(path) || throw(ArgumentError("No catalog found at $path. Run test/fixedint_irep_catalog_driver.jl first."))
+        isfile(path) || throw(ArgumentError("No catalog found at $path. Run test/integer_search/fixedint_irep_catalog_driver.jl first."))
         load_fixedint_catalog(S, RT; base_dir=base_dir)
     end
     ranges1 = fixedint_dimension_chunks(d1min, d1max, m1)

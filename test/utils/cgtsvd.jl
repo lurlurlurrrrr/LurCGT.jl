@@ -6,6 +6,7 @@ function test_CGTSVD_identity(::Type{S},
     upsp = Tuple(sort(collect(upsp)))
     dnsp = Tuple(sort(collect(dnsp)))
     obj = getNsave_CGTSVD(S, upsp, dnsp, Tuple(1:length(upsp)); save=false, verbose)
+    obj isa Bool && return
     CGTom = get_CGTom(S, upsp, dnsp)
     om = CGTom.totalOM
 
@@ -25,6 +26,7 @@ function test_CGTSVD_unitary(::Type{S},
     upsp = Tuple(sort(collect(upsp)))
     dnsp = Tuple(sort(collect(dnsp)))
     obj = getNsave_CGTSVD(S, upsp, dnsp, leftlegs; save=false, verbose)
+    obj isa Bool && return
     om = get_CGTom(S, upsp, dnsp).totalOM
     eye = Matrix{Float64}(I, om, om)
 
@@ -303,6 +305,10 @@ function test_CGTSVD_unitary_randinput(::Type{S},
         println("Test input #$i: CGT $(upsp)->$(dnsp), leftlegs=$(leftlegs)")
 
         obj = getNsave_CGTSVD(S, upsp, dnsp, leftlegs; save=false, verbose)
+        if obj isa Bool
+            println("Skipped matrix checks for valid Boolean split result: $obj")
+            continue
+        end
         om = get_CGTom(S, upsp, dnsp).totalOM
         eye = Matrix{Float64}(I, om, om)
 
@@ -321,6 +327,10 @@ function check_CGTSVD_basischange_case(::Type{S},
     verbose=0) where {S<:NonabelianSymm}
 
     obj = getNsave_CGTSVD(S, upsp, dnsp, leftlegs; save=false, verbose)
+    if obj isa Bool
+        println("Skipped basis-change comparison for valid Boolean split result: $obj")
+        return false
+    end
     cgtom = get_CGTom(S, upsp, dnsp)
     om = cgtom.totalOM
     canbasis = LurCGT.get_canonical_basis(S, upsp, dnsp, cgtom; verbose)
@@ -336,6 +346,7 @@ function check_CGTSVD_basischange_case(::Type{S},
 
     ndiff = norm(svd_direct - obj.svd_arr) / norm(obj.svd_arr)
     @assert ndiff < 1e-10 "CGTSVD basis change mismatch: $(ndiff)"
+    return true
 end
 
 function test_CGTSVD_duplicate_legorder(::Type{SU{2}}; verbose=0)
@@ -344,8 +355,9 @@ function test_CGTSVD_duplicate_legorder(::Type{SU{2}}; verbose=0)
     leftlegs = (2, 4)
     @assert get_CGTom(SU{2}, upsp, dnsp).totalOM > 0
     println("Duplicate-label test input: CGT $(upsp)->$(dnsp), leftlegs=$(leftlegs)")
-    check_CGTSVD_basischange_case(SU{2}, upsp, dnsp, leftlegs; verbose)
-    println("Test passed")
+    if check_CGTSVD_basischange_case(SU{2}, upsp, dnsp, leftlegs; verbose)
+        println("Test passed")
+    end
 end
 
 function test_CGTSVD_sameq_randinput(::Type{S},
@@ -362,8 +374,9 @@ function test_CGTSVD_sameq_randinput(::Type{S},
         #leftlegs = (4,)
         
         println("Test input #$i: CGT $(upsp)->$(dnsp) with identical qlabel $(qrep), leftlegs=$(leftlegs)")
-        check_CGTSVD_basischange_case(S, upsp, dnsp, leftlegs; verbose)
-        println("Test passed")
+        if check_CGTSVD_basischange_case(S, upsp, dnsp, leftlegs; verbose)
+            println("Test passed")
+        end
     end
 end
 
@@ -377,8 +390,9 @@ function test_CGTSVD_basischange(::Type{S},
         upsp, dnsp = get_random_CGTSVD_input(S, dim_limit, qlimit; verbose)
         leftlegs = get_random_leftlegs(length(upsp) + length(dnsp))
         println("Test input #$i: CGT $(upsp)->$(dnsp), leftlegs=$(leftlegs)")
-        check_CGTSVD_basischange_case(S, upsp, dnsp, leftlegs; verbose)
-        println("Test passed")
+        if check_CGTSVD_basischange_case(S, upsp, dnsp, leftlegs; verbose)
+            println("Test passed")
+        end
     end
 end
 

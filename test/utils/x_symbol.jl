@@ -168,6 +168,170 @@ function contract(step2_result::LurCGT.Step2_result{S, NI, NO, NZ, M},
     return arr
 end
 
+"""
+    test_Xsym_two_1j_contraction(S, q; verbose=0)
+
+Contract every compatible pair of nontrivial legs of two one-j CGTs, in both
+operand orders. Check the coefficient magnitude against `1/sqrt(dimension(S,q))`
+and the signed result against direct canonical-basis contraction. Matching and
+crossed positions can have different phases for self-dual irreps. Both X-symbol
+paths compute fresh results from standardized inputs, bypassing the X-symbol cache.
+"""
+function test_Xsym_two_1j_contraction(::Type{S}, q::NTuple{NZ, Int}; verbose=0) where {S<:NonabelianSymm, NZ}
+    zeroq = Tuple(0 for _ in 1:NZ)
+    pair = Tuple(sort([q, get_dualq(S, q)]))
+    basis_down = LurCGT.get_canonical_basis(S, (zeroq,), pair,
+        get_CGTom(S, (zeroq,), pair); verbose)
+    basis_up = LurCGT.get_canonical_basis(S, pair, (zeroq,),
+        get_CGTom(S, pair, (zeroq,)); verbose)
+    expected_magnitude = 1 / sqrt(dimension(S, q))
+
+    for i in 1:2, j in 1:2, swapped in (false, true)
+        # Contracted upper/lower legs must carry the same irrep label.
+        pair[i] == pair[j] || continue
+        up1sp, dn1sp, up2sp, dn2sp = (zeroq,), pair, pair, (zeroq,)
+        ctlegs1, ctlegs2 = (1 + i,), (j,)
+        basis1, basis2 = basis_down, basis_up
+        if swapped
+            up1sp, dn1sp, up2sp, dn2sp = up2sp, dn2sp, up1sp, dn1sp
+            ctlegs1, ctlegs2 = ctlegs2, ctlegs1
+            basis1, basis2 = basis2, basis1
+        end
+        @testset "positions=($i,$j) swapped=$swapped" begin
+            @test LurCGT.detect_1j(S, up1sp, dn1sp, ctlegs1)
+            @test LurCGT.detect_1j(S, up2sp, dn2sp, ctlegs2)
+            specialized = LurCGT.computeNsave_Xsymbol_zeroadded(
+                S, up1sp, dn1sp, up2sp, dn2sp, ctlegs1, ctlegs2;
+                verbose, use1j=true, save=false)
+            general = LurCGT.computeNsave_Xsymbol_zeroadded(
+                S, up1sp, dn1sp, up2sp, dn2sp, ctlegs1, ctlegs2;
+                verbose, use1j=false, save=false)
+            @test size(specialized.xsym_arr) == (1, 1, 1)
+            @test abs(specialized.xsym_arr[1]) ≈ expected_magnitude
+            @test general.xsym_arr ≈ specialized.xsym_arr
+
+            direct = LurCGT.contract_arrs(basis1[1], basis2[1], ctlegs1, ctlegs2)
+            ru, rd, om3, direct = get_final_CGTinfo(
+                S, up1sp, dn1sp, up2sp, dn2sp, ctlegs1, ctlegs2, direct)
+            basis3 = LurCGT.get_canonical_basis(S, Tuple(ru), Tuple(rd), om3; verbose)
+            reconstructed = specialized.xsym_arr[1] * basis3[1]
+            @test reshape(direct, size(reconstructed)...) ≈ reconstructed atol=1e-10 rtol=1e-10
+        end
+    end
+    return nothing
+end
+
+"""
+    test_Xsym_result_is_1j(S, q; verbose=0)
+
+Compare specialized and general X-symbol calculations for contracting a
+one-j CGT with an identity CGT, producing a one-j result. Check that the
+resulting spaces are recognized as one-j and that the single coefficient has
+the expected inverse-square-root dimension magnitude. Check the phase by
+reconstructing the explicit contraction of the canonical input tensors.
+Both paths compute
+fresh X-symbols from standardized inputs without reading the X-symbol cache.
+"""
+function test_Xsym_result_is_1j(::Type{S}, q::NTuple{NZ, Int}; verbose=0) where {S<:NonabelianSymm, NZ}
+    zeroq = Tuple(0 for _ in 1:NZ)
+    dualq = get_dualq(S, q)
+    pair = Tuple(sort([q, dualq]))
+    qpos = findfirst(==(q), pair)
+
+    up1sp, dn1sp = (zeroq,), pair
+    up2sp, dn2sp = (q,), (q,)
+    ctlegs1, ctlegs2 = (1 + qpos,), (1,)
+    @test LurCGT.detect_1j(S, up1sp, dn1sp, ctlegs1)
+    @test !LurCGT.detect_1j(S, up2sp, dn2sp, ctlegs2)
+
+    result_up, result_dn = LurCGT.get_resulting_spaces(
+        up1sp, dn1sp, up2sp, dn2sp, ctlegs1, ctlegs2)
+    @test LurCGT.detect_1j(S, result_up, result_dn)
+
+    specialized = LurCGT.computeNsave_Xsymbol_zeroadded(S, up1sp, dn1sp, up2sp, dn2sp,
+        ctlegs1, ctlegs2; verbose, use1j=true, save=false)
+    general = LurCGT.computeNsave_Xsymbol_zeroadded(S, up1sp, dn1sp, up2sp, dn2sp,
+        ctlegs1, ctlegs2; verbose, use1j=false, save=false)
+    expected = 1 / sqrt(dimension(S, q))
+
+    @test size(specialized.xsym_arr) == (1, 1, 1)
+    @test abs(specialized.xsym_arr[1]) ≈ expected
+    @test general.xsym_arr ≈ specialized.xsym_arr
+    basis1 = LurCGT.get_canonical_basis(S, up1sp, dn1sp, get_CGTom(S, up1sp, dn1sp); verbose)
+    basis2 = LurCGT.get_canonical_basis(S, up2sp, dn2sp, get_CGTom(S, up2sp, dn2sp); verbose)
+    direct = LurCGT.contract_arrs(basis1[1], basis2[1], ctlegs1, ctlegs2)
+    ru, rd, om3, direct = get_final_CGTinfo(
+        S, up1sp, dn1sp, up2sp, dn2sp, ctlegs1, ctlegs2, direct)
+    basis3 = LurCGT.get_canonical_basis(S, Tuple(ru), Tuple(rd), om3; verbose)
+    reconstructed = specialized.xsym_arr[1] * basis3[1]
+    @test reshape(direct, size(reconstructed)...) ≈ reconstructed atol=1e-10 rtol=1e-10
+    return nothing
+end
+
+"""
+    test_Xsym_non1j_inputs_1j_result(S, q, a, b=a; verbose=0)
+
+Contract the `a,b` legs of `(q,a,b) → 0` with `dual(q) → (a,b)`.
+Neither input has one-j structure; the result is `(q,dual(q)) → 0`.
+The labels must admit these couplings. Check both arrow orientations and operand
+orders against explicit contractions of every canonical input basis pair.
+Compute fresh X-symbols for both `use1j` settings so cached X-symbols cannot
+mask an incorrect result normalization.
+"""
+function test_Xsym_non1j_inputs_1j_result(::Type{S}, q::NTuple{NZ,Int},
+    a::NTuple{NZ,Int}, b::NTuple{NZ,Int}=a; verbose=0) where {S<:NonabelianSymm,NZ}
+
+    zeroq = ntuple(_ -> 0, NZ)
+    labels = (q, a, b)
+    order = sortperm(collect(labels); alg=MergeSort)
+    up1, dn1 = Tuple(labels[i] for i in order), (zeroq,)
+    up2, dn2 = (get_dualq(S, q),), Tuple(sort([a, b]))
+    # Track the original q slot even for repeated labels; pair a,b in sorted order.
+    legs1, legs2 = Tuple(findall(!=(1), order)), (2, 3)
+    reversed_legs1 = Tuple(1 + i for i in legs1)
+    cases = ((up1, dn1, up2, dn2, legs1, legs2),
+             (dn1, up1, dn2, up2, reversed_legs1, (1, 2)))
+
+    for (orientation, case) in enumerate(cases), swapped in (false, true)
+        u1, d1, u2, d2, l1, l2 = case
+        if swapped
+            u1, d1, u2, d2, l1, l2 = u2, d2, u1, d1, l2, l1
+        end
+        @testset "orientation=$orientation swapped=$swapped" begin
+            @test !LurCGT.detect_1j(S, u1, d1)
+            @test !LurCGT.detect_1j(S, u2, d2)
+            out_up, out_dn = LurCGT.get_resulting_spaces(u1, d1, u2, d2, l1, l2)
+            @test LurCGT.detect_1j(S, out_up, out_dn)
+            om1, om2 = get_CGTom(S, u1, d1), get_CGTom(S, u2, d2)
+            basis1 = LurCGT.get_canonical_basis(S, u1, d1, om1; verbose)
+            basis2 = LurCGT.get_canonical_basis(S, u2, d2, om2; verbose)
+            @test !isempty(basis1) && !isempty(basis2)
+
+            for use1j in (true, false)
+                @testset "use1j=$use1j" begin
+                    xsym = LurCGT.computeNsave_Xsymbol_zeroadded(
+                        S, u1, d1, u2, d2, l1, l2; verbose, use1j, save=false)
+                    @test size(xsym.xsym_arr) == (om1.totalOM, om2.totalOM, 1)
+                    nonzero_result = false
+                    for i in eachindex(basis1), j in eachindex(basis2)
+                        direct = LurCGT.contract_arrs(basis1[i], basis2[j], l1, l2)
+                        ru, rd, om3, direct = get_final_CGTinfo(
+                            S, u1, d1, u2, d2, l1, l2, direct)
+                        basis3 = LurCGT.get_canonical_basis(S, Tuple(ru), Tuple(rd), om3; verbose)
+                        @test om3.totalOM == 1
+                        reconstructed = xsym.xsym_arr[i, j, 1] * basis3[1]
+                        # Distinct multiplicity channels can contract to zero.
+                        nonzero_result |= norm(direct) > 1e-10
+                        @test reshape(direct, size(reconstructed)...) ≈ reconstructed atol=1e-10 rtol=1e-10
+                    end
+                    @test nonzero_result
+                end
+            end
+        end
+    end
+    return nothing
+end
+
 function test_Xsym_1j(::Type{S},
     dim_limit=100000,
     qlimit=4,

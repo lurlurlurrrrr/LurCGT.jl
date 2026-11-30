@@ -414,7 +414,8 @@ function computeNsave_Xsymbol_zeroadded(::Type{S},
         do_step3_forall!(Xsym_arr, step2_res, nr_input, nr_output, nz_in, nz_out, CGT3_oms; verbose)
     end
     
-    if !is1j_1 || !is1j_2
+    # Only the specialized two-1j branch returns an already normalized result.
+    if !(use1j && is1j_1 && is1j_2)
         # The last step: normalize everything
         # 1. Normalize all CGCs appear in the calculation
         # 2. Normalize the canonical basis elements

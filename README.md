@@ -74,9 +74,16 @@ Pkg.test()
 The public API is intended for Telum integrations and for users working
 directly with symmetry data. Available symmetry types are
 Abelian: Z{N}, U1
-Non-Abelian: SU{N}, SO{N} (without spin representation), Sp{2N}, G2
+Non-Abelian: SU{N}, SO{N} (including spin and half-spin Lie-algebra irreps),
+Sp{2N}, G2, F4, E6, E7
 Irreducible representations are identified by q-label tuples; their exact
 convention depends on the selected symmetry family.
+
+`E8` is not officially supported. Its source file defines only basic placeholder
+metadata; weight-coordinate conversions and irrep construction are not
+implemented. See the [symmetry documentation](docs/src/api/symmetries.md) for
+supported irrep families, spin-label examples, and exceptional fundamental
+dimensions.
 
 A Clebsch-Gordan tensor (CGT) is the change-of-basis data that relates a tensor
 product of irreducible representations to its decomposition into irreducible

@@ -1,6 +1,10 @@
 using LurCGT
 using Test
 
+# Create an open local database and dummy files representing a closed database,
+# including its SQLite WAL and shared-memory companions. Cleanup must report
+# and remove the closed files while preserving the open database file. All paths
+# are temporary, and open handles are closed even if an assertion fails.
 @testset "SQLite closed local DB cleanup" begin
     mktempdir() do tmp
         local_dir = joinpath(tmp, "local-db")
@@ -32,6 +36,11 @@ using Test
     end
 end
 
+# Check that initialization rejects an invalid symmetry and persists only the
+# trivial irrep, without eagerly generating other representations. Repeated
+# initialization must remain valid. A separate nontrivial SU5 request must create
+# that requested representation and the trivial one while leaving an unrelated
+# fundamental absent. Temporary databases make these absence checks meaningful.
 @testset "Symmetry initialization saves only the trivial irrep" begin
     @test_throws ArgumentError LurCGT.initialize_symmetry(SU{1}, BigInt; verbose=0)
     mktempdir() do tmp
