@@ -1,18 +1,18 @@
 const CG3block{NZ, CT} = Dict{NTuple{3, NTuple{NZ, Int}}, Array{CT, 4}}
 
 """
-    initialize_symmetry(S, RT; verbose=VERBOSE[]) -> Irep
+    initialize_symmetry(S, RT; save=true, verbose=VERBOSE[]) -> Irep
 
 Validate the non-Abelian symmetry `S`, construct its trivial representation
-with coefficient type `RT`, and save it through the SQLite/cache layer.
+with coefficient type `RT`, and optionally save it through the SQLite/cache layer.
 Return the trivial irrep without constructing any fundamental representations.
 Throw `ArgumentError` for an invalid symmetry before accessing storage.
 """
 function initialize_symmetry(::Type{S}, ::Type{RT};
-        verbose=VERBOSE[]) where {S<:NonabelianSymm, RT<:Number}
+        save=true, verbose=VERBOSE[]) where {S<:NonabelianSymm, RT<:Number}
     isvalidsymm(S) || throw(ArgumentError("Invalid symmetry: $S"))
     trivirep = gettrivirep(S, RT)
-    save_irep_sqlite(trivirep; verbose)
+    if save save_irep_sqlite(trivirep; verbose) end
     return trivirep
 end
 
@@ -371,7 +371,7 @@ function get_mwstate(irep1::Irep{S, NL, NZ, RT},
             iw = size(innerprod, 1)
 
             # TODO: document this part. To reduce the intermediate integer factors,
-            # I reordered the calculation so it would be hard to understand at once.
+            # I reordered the calculation so it would be hard to understand at the first sight.
             for i=1:ow
                 #println("qlabel, i:", qlabel, i)
                 mwnorm = mwstate_norms[qlabel][i]
@@ -450,9 +450,23 @@ function apply_metric(start_index::Int,
         irep2::Irep{S, NL, NZ, RT}, 
         weight_info::WeightInfo{NZ};
         verbose=VERBOSE[]) where {S<:NonabelianSymm, NL, NZ, RT<:Number}
+    return apply_metric(start_index,irep1.innerprod,irep2.innerprod,weight_info;verbose)
+end
+
+"""
+    apply_metric(start_index, metric1, metric2, weight_info; verbose=VERBOSE[])
+
+Return the nonzero product-metric column block and its ambient row range using
+factor metric dictionaries. The first factor index varies fastest, matching
+`tensor_prod_reps`; no full product metric is allocated.
+"""
+function apply_metric(start_index::Int,
+        metric1::Dict{NTuple{NZ,Int},Matrix{RT}},
+        metric2::Dict{NTuple{NZ,Int},Matrix{RT}},
+        weight_info::WeightInfo{NZ}; verbose=VERBOSE[]) where {NZ,RT<:Number}
     z1, z2, ist, ied, nzi = get_zinfo(start_index, weight_info)
-    inner_prod1 = irep1.innerprod[z1]; l1 = size(inner_prod1)[1]
-    inner_prod2 = irep2.innerprod[z2]; l2 = size(inner_prod2)[1]
+    inner_prod1 = metric1[z1]; l1 = size(inner_prod1)[1]
+    inner_prod2 = metric2[z2]; l2 = size(inner_prod2)[1]
     cidx1, cidx2 = (nzi - 1) % l1 + 1, div(nzi - 1, l1) + 1
     return view(inner_prod1, :, cidx1) ⊗ view(inner_prod2, :, cidx2), ist, ied
 end
@@ -722,7 +736,7 @@ end
 function getNsave_irep(::Type{S}, 
     ::Type{RT}, 
     qlabel::NTuple{NZ, Int}; 
-    verbose=VERBOSE[]) where {S<:AbelianSymm, RT<:Number, NZ}
+    save=true, verbose=VERBOSE[]) where {S<:AbelianSymm, RT<:Number, NZ}
 
     @assert nzops(S) == NZ
     Sl = (); Sz = Dict{NTuple{NZ, Int}, Tuple{Int, Int}}()
@@ -737,41 +751,41 @@ function getNsave_irep(::Type{S},
 end
 
 """
-    getNsave_irep(S, RT, qlabel; candidates=nothing, verbose)
+    getNsave_irep(S, RT, qlabel; candidates=nothing, save=true, verbose)
 
 Load a non-Abelian irrep or recursively construct and cache it. Fundamental
 misses follow their recipe. Optional `candidates` collects incidental
 nonfundamental components from newly constructed fundamental dependencies;
-these candidates are never saved as canonical references.
+completed preceding components are also cached for subsequent requests.
 """
 function getNsave_irep(::Type{S}, 
     ::Type{RT}, 
     qlabel::NTuple{NZ, Int}; 
-    candidates=nothing, verbose=VERBOSE[]) where {S<:NonabelianSymm, RT<:Number, NZ}
+    candidates=nothing, save=true, verbose=VERBOSE[]) where {S<:NonabelianSymm, RT<:Number, NZ}
 
     @assert NZ == nzops(S) && all(>=(0), qlabel)
     isvalidsymm(S) || throw(ArgumentError("Invalid symmetry: $S"))
     # If it exists, load the representation and return
     irep = load_irep_sqlite(S, RT, qlabel; verbose) 
     if !isnothing(irep) @assert isa(irep, Irep); return irep end
-    all(iszero, qlabel) && return initialize_symmetry(S, RT; verbose)
+    all(iszero, qlabel) && return initialize_symmetry(S, RT; save, verbose)
     if isempty(fundamental_recipes(S))
         throw(ArgumentError("No fundamental irrep recipes for $S"))
     end
     trivial_label = ntuple(_ -> 0, NZ)
     if isnothing(load_irep_sqlite(S, RT, trivial_label; verbose))
-        initialize_symmetry(S, RT; verbose)
+        initialize_symmetry(S, RT; save, verbose)
     end
     if sum(qlabel) == 1
         rep = construct_fundamental(S, RT, findfirst(==(1), qlabel); candidates,verbose)
-        save_irep_sqlite(rep; verbose)
+        if save save_irep_sqlite(rep; verbose) end
         return rep
     end
 
     # If not, build the representation from smaller ones
     bigq, smallq = split_qlabel(S, qlabel)
-    irep1 = getNsave_irep(S, RT, bigq; candidates,verbose)
-    irep2 = getNsave_irep(S, RT, smallq; candidates,verbose)
+    irep1 = getNsave_irep(S, RT, bigq; candidates, save, verbose)
+    irep2 = getNsave_irep(S, RT, smallq; candidates, save, verbose)
     # Get largest irep from the product rep of irep1 and irep2
     # and return the largest irep in the product rep
     # sl_prod, sz_prod : lowering operators and z-operators of the product representation
@@ -779,7 +793,7 @@ function getNsave_irep(::Type{S},
     sl_prod, sz_prod, _, prod_weight_info = tensor_prod_reps(irep1, irep2; verbose)
     irep_new = get_irep_frommw(S, sl_prod, sz_prod, 
         irep1.innerprod, irep2.innerprod, qlab2mwz(S, qlabel), prod_weight_info; verbose)
-    save_irep_sqlite(irep_new; verbose)
+    if save save_irep_sqlite(irep_new; verbose) end
     return irep_new
 end
 
@@ -878,6 +892,14 @@ function _irep_component(::Type{S},
     end
     if verbose > 1 println("List of weights of new irep: $(nSz)") end
 
+    # Each completed target basis is shared by all incoming lowering operations.
+    left_inverses = Dict{NTuple{NZ,Int},Tuple{Vector{Int},Nemo.ZZMatrix,Nemo.ZZRingElem}}()
+    if RT <: Integer
+        for w in weights
+            left_inverses[w] = _weight_left_inverse(weight_basis_dict[w])
+        end
+    end
+
     # Then, get the matrix elements of the lowering operators
     # nSl : new Sl operators
     nSl = Tuple(Dict{NTuple{NZ, Int}, SparseMatrixCSC{RT}}() for _=1:NL)
@@ -909,7 +931,11 @@ function _irep_component(::Type{S},
                 # of the basis vectors of the new weight space
                 lowered_w = w .- Tuple(getdzs(S)[opi])
                 nweight_basis = weight_basis_dict[lowered_w]
-                coeffs = get_linear_coeff(v_new, nweight_basis; verbose=verbose)
+                coeffs = if RT <: Integer
+                    get_linear_coeff(v_new, left_inverses[lowered_w])
+                else
+                    get_linear_coeff(v_new, nweight_basis; verbose)
+                end
 
                 # According to the obtained coefficients
                 # fill the matrix element of the lowering operator
@@ -1192,7 +1218,52 @@ end
 
 
 
-function get_innerprodmat(::Type{S}, ::Type{RT}, 
+"""
+    get_innerprodmat(S, RT, zval, weight_basis, wdim, inner_prod1, inner_prod2, weight_info; verbose=VERBOSE[])
+
+Compute the weight-basis Gram matrix, applying each product-metric block once
+per basis column. Integer arithmetic uses FLINT and the result is converted to
+`Matrix{RT}`. The first factor varies fastest in each block. Inputs are not
+mutated; factor metrics must be symmetric.
+"""
+function get_innerprodmat(::Type{S}, ::Type{RT},
+        zval::NTuple{NZ,Int}, weight_basis::Matrix{RT}, wdim::Int,
+        inner_prod1::Dict{NTuple{NZ,Int},Matrix{RT}},
+        inner_prod2::Dict{NTuple{NZ,Int},Matrix{RT}},
+        weight_info::Dict{NTuple{NZ,Int},WeightInfo{NZ}};
+        verbose=VERBOSE[]) where {S<:NonabelianSymm,RT<:Number,NZ}
+    if !(RT <: Integer)
+        return get_innerprodmat_old(S, RT, zval, weight_basis, wdim,
+            inner_prod1, inner_prod2, weight_info; verbose)
+    end
+    gram = Nemo.zero_matrix(Nemo.ZZ, wdim, wdim)
+    for ((z1, z2), (ist, ied)) in weight_info[zval]
+        metric1 = Nemo.matrix(Nemo.ZZ, inner_prod1[z1])
+        metric2 = Nemo.matrix(Nemo.ZZ, inner_prod2[z2])
+        s1, s2 = size(metric1, 1), size(metric2, 1)
+        @assert ied - ist + 1 == s1 * s2
+        block = Nemo.matrix(Nemo.ZZ, weight_basis[ist:ied, 1:wdim])
+        transformed = Nemo.zero_matrix(Nemo.ZZ, s1 * s2, wdim)
+        for column in 1:wdim
+            # vec(metric1 * X * metric2') preserves first-factor-fast ordering.
+            X = Nemo.matrix(Nemo.ZZ, reshape(weight_basis[ist:ied, column], s1, s2))
+            Y = metric1 * X * transpose(metric2)
+            for j in 1:s2, i in 1:s1
+                transformed[i + (j - 1) * s1, column] = Y[i, j]
+            end
+        end
+        gram += transpose(block) * transformed
+    end
+    return Matrix{RT}(gram)
+end
+
+"""
+    get_innerprodmat_old(S, RT, zval, weight_basis, wdim, inner_prod1, inner_prod2, weight_info; verbose=VERBOSE[])
+
+Reference Gram-matrix implementation using pairwise inner products. Preserve
+inputs and mirror the upper triangle, assuming symmetric factor metrics.
+"""
+function get_innerprodmat_old(::Type{S}, ::Type{RT},
         zval::NTuple{NZ, Int},
         weight_basis::Matrix{RT}, 
         wdim::Int, 
@@ -1260,73 +1331,86 @@ function partial_inprod(V1::Vector{VT},
     return dot(V2, V1c)
 end
 
-# Get the coefficients when the vector v is expressed as a 
-# linear combination of the basis vectors of the weight space
-function get_linear_coeff(v::Vector{RT}, 
-        basis::Matrix{RT}; verbose=VERBOSE[]) where RT<:Number
-    #println("Getting linear coefficients of the vector ")
-    #println(v)
-    #println(basis)
-    inmult = size(basis)[2]
-    if verbose > 1 
-        println("\n\nGetting linear coefficients of $(v) in the basis ") 
-        for i=1:inmult println(basis[:, i]) end
-    end
-    
-    # Set of indices where the coefficients are not determined yet
-    not_determined = Set(1:inmult)
-    # nonzero indices of the basis vectors
-    nzind_dict = Dict{Int, Set{Int}}()
-    for i in not_determined
-        nzind_dict[i] = Set(findall(!iszero, basis[:, i]))
-    end
+"""
+    _weight_left_inverse(basis::Matrix{<:Integer})
 
-    # Coefficients vector. Will be filled with the coefficients
-    coeffs = zeros(RT, inmult)
-
-    # Iterate until all coefficients are determined
-    while !iszero(v)
-        toremove = Set{Int}()
-        # Find the basis vector which has unique nonzero index
-        for i in not_determined
-            uniqind = find_unique_nzind(nzind_dict, i, not_determined)
-            if uniqind != 0
-                if verbose > 1 println("Found unique nonzero index $(uniqind) in basis vector $(i)") end
-                # Get the coefficient of the basis vector
-                # If divisibility fails, fall back to the general linear solver below.
-                if v[uniqind] % basis[uniqind, i] != 0
-                    continue
-                end
-                coeffs[i] = div(v[uniqind], basis[uniqind, i])
-                
-                v -= coeffs[i] * basis[:, i]
-                push!(toremove, i)
-            end
+Prepare an exact left inverse for a full-column-rank weight basis. Return
+`(rows, numerator, denominator)` with `numerator * basis[rows, :] ==
+denominator * I`. Original column order is preserved and inputs are untouched.
+The denominator is positive. Storage uses arbitrary-precision Nemo integers.
+"""
+function _weight_left_inverse(basis::Matrix{<:Integer})
+    A = Nemo.matrix(Nemo.ZZ, basis)
+    rank, reduced, _ = Nemo.rref(transpose(A))
+    n = size(basis, 2)
+    @assert rank == n
+    rows = Vector{Int}(undef, n)
+    column = 1
+    for i in 1:n
+        while iszero(reduced[i, column])
+            column += 1
         end
-        if isempty(toremove) break end
-        not_determined = setdiff(not_determined, toremove)
+        rows[i] = column
+        column += 1
     end
-    if !iszero(v)
-        nd_vec = sort(collect(not_determined))
-        # Solve the remaining linear equation Ax = v
-        x, xfac = solve_linsys(basis[:, nd_vec], v; verbose=verbose)
-        @assert xfac == 1
-        coeffs[nd_vec] = x
+    numerator, denominator = Nemo.pseudo_inv(A[rows, 1:n])
+    if denominator < 0
+        numerator = -numerator
+        denominator = -denominator
     end
-    #println(coeffs)
+    return rows, numerator, denominator
+end
+
+"""
+    get_linear_coeff(v::Vector{<:Integer}, inverse::Tuple)
+
+Apply a prepared weight-basis left inverse to a vector known to lie in that
+basis's span. Check exact divisibility and return coefficients in the input
+scalar type. Neither the input nor the prepared inverse is mutated. Span
+membership is a precondition of this internal lowering-operator path.
+"""
+function get_linear_coeff(v::Vector{RT},
+        inverse::Tuple{Vector{Int},Nemo.ZZMatrix,Nemo.ZZRingElem}) where RT<:Integer
+    rows, numerator, denominator = inverse
+    values = numerator * Nemo.matrix(Nemo.ZZ, length(rows), 1, v[rows])
+    coeffs = Vector{RT}(undef, length(rows))
+    for i in eachindex(coeffs)
+        quotient, remainder = divrem(values[i, 1], denominator)
+        @assert iszero(remainder)
+        coeffs[i] = RT(quotient)
+    end
     return coeffs
 end
 
-function find_unique_nzind(nzind_dict::Dict{Int, Set{Int}}, i::Int, 
-        not_determined::Set{Int}) 
-    # If the basis vector has unique nonzero index, return true
-    other_inds = Set{Int}()
-    for j in not_determined
-        if j == i continue end
-        union!(other_inds, nzind_dict[j])
+"""
+    get_linear_coeff(v::Vector{RT}, basis::Matrix{RT}; verbose=VERBOSE[])
+
+Return the exact integral coefficients expressing `v` in the independent columns
+of `basis`. The vector must lie in their span. Integer inputs use Nemo's
+FLINT-backed rectangular solver. Preserve both inputs and assert that the
+solution has integral coefficients, returned in the original scalar type.
+"""
+function get_linear_coeff(v::Vector{RT},
+        basis::Matrix{RT}; verbose=VERBOSE[]) where RT<:Number
+    iszero(v) && return zeros(RT, size(basis, 2))
+    if RT <: Integer
+        A = Nemo.matrix(Nemo.QQ, basis)
+        #println("A sparsity (fraction of zero entries): ", count(iszero, basis) / length(basis))
+        b = Nemo.matrix(Nemo.QQ, length(v), 1, v)
+        solvable, solution = Nemo.can_solve_with_solution(A, b; side=:right)
+        @assert solvable
+        coeffs = Vector{RT}(undef, size(basis, 2))
+        for i in eachindex(coeffs)
+            coefficient = solution[i, 1]
+            @assert isone(denominator(coefficient))
+            coeffs[i] = RT(numerator(coefficient))
+        end
+        return coeffs
     end
-    uniqueinds = setdiff(nzind_dict[i], other_inds) 
-    return isempty(uniqueinds) ? 0 : first(uniqueinds)
+    # The exact solver mutates both arguments through transpose views.
+    coeffs, factor = solve_linsys(copy(basis), copy(v); verbose)
+    @assert factor == 1
+    return coeffs
 end
 
 # Input : two representation. They should be Irep type

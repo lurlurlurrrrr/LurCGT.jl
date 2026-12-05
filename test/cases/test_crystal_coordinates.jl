@@ -80,3 +80,23 @@ end
     end
 end
 
+
+@testset "weight-basis Gram matrix equivalence" begin
+    # Unequal factor dimensions and multiple blocks expose leg-order mistakes.
+    for RT in (Int, Int128, BigInt)
+        z = (0,)
+        metrics1 = Dict((1,) => RT[2 1; 1 3], (0,) => reshape(RT[3], 1, 1))
+        metrics2 = Dict((-1,) => RT[4 1 0; 1 3 1; 0 1 2], (0,) => RT[2 1; 1 2])
+        info = Dict(z => LurCGT.WeightInfo{1}(
+            ((1,), (-1,)) => (1, 6), ((0,), (0,)) => (7, 8)))
+        basis = RT[1 0 -1; 0 2 0; 3 0 1; 0 -1 2; 1 1 0; 2 0 1; 0 3 1; 1 -2 0]
+        before = copy(basis)
+        for n in (0, 1, 3)
+            actual = LurCGT.get_innerprodmat(SU{2}, RT, z, basis, n, metrics1, metrics2, info)
+            reference = LurCGT.get_innerprodmat_old(SU{2}, RT, z, basis, n, metrics1, metrics2, info)
+            @test actual == reference
+            @test actual isa Matrix{RT}
+        end
+        @test basis == before
+    end
+end

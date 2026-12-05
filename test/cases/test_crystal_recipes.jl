@@ -26,8 +26,30 @@
                 empty!(LurCGT.IREP_CACHE)
             end
             try
+                @test isnothing(LurCGT.load_irep_sqlite(SO{8},BigInt,(2,0,0,0)))
                 @test dimension(LurCGT.getNsave_irep(SO{8},BigInt,(0,1,0,0))) == 28
-                @test dimension(LurCGT.load_irep_sqlite(SO{8},BigInt,(1,0,0,0))) == 8
+                vector_rep = LurCGT.load_irep_sqlite(SO{8},BigInt,(1,0,0,0))
+                @test dimension(vector_rep) == 8
+                # The preceding 35-dimensional component is complete, normalized, and reusable.
+                incidental = LurCGT.load_irep_sqlite(SO{8},BigInt,(2,0,0,0))
+                @test incidental !== nothing
+                @test dimension(incidental) == 35
+                Sl,Sz,_,wi = LurCGT.tensor_prod_reps(vector_rep,vector_rep)
+                mw = LurCGT.qlab2mwz(SO{8},(2,0,0,0))
+                canonical = LurCGT.get_irep_frommw(SO{8},Sl,Sz,
+                    vector_rep.innerprod,vector_rep.innerprod,mw,wi)
+                @test LurCGT.same_irep_fields(incidental,canonical)
+                @test only(incidental.innerprod[mw]) == 1
+                @test LurCGT.getNsave_irep(SO{8},BigInt,(2,0,0,0)) === incidental
+                # Repeated extraction preserves the existing cache object.
+                LurCGT.get_irep_frommw(SO{8},Sl,Sz,vector_rep.innerprod,
+                    vector_rep.innerprod,LurCGT.qlab2mwz(SO{8},(0,1,0,0)),wi)
+                @test LurCGT.load_irep_sqlite(SO{8},BigInt,(2,0,0,0)) === incidental
+                lock(LurCGT.IREP_CACHE_LOCK) do
+                    empty!(LurCGT.IREP_CACHE)
+                end
+                @test LurCGT.same_irep_fields(incidental,
+                    LurCGT.load_irep_sqlite(SO{8},BigInt,(2,0,0,0)))
                 # Unrelated spinors must not be constructed as a side effect.
                 @test isnothing(LurCGT.load_irep_sqlite(SO{8},BigInt,(0,0,1,0)))
                 @test isnothing(LurCGT.load_irep_sqlite(SO{8},BigInt,(0,0,0,1)))

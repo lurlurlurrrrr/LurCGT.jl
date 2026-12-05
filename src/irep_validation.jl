@@ -2,8 +2,9 @@
     validate_fundamental_ireps(S, RT=BigInt; verbose=0) -> Int
 
 Request and save all fundamentals using recursive recipe dependencies, collecting all
-incidental nonfundamental copies outside the cache. After every fundamental is
-saved, compare each candidate with its canonical construction. Return the count
+incidental nonfundamental copies. After every fundamental is saved, independently
+reconstruct each candidate as the maximal component of its canonical split.
+Do not use the candidate's cache entry as its own validation reference. Return the count
 of validated copies; throw on the first unequal field set. Run with a fresh
 database so canonical references cannot come from a previous backend.
 """
@@ -15,7 +16,12 @@ function validate_fundamental_ireps(::Type{S}, ::Type{RT}=BigInt; verbose=0) whe
         save_irep_sqlite(rep;verbose)
     end
     for candidate in candidates
-        canonical = getNsave_irep(S,RT,candidate.qlabel;verbose)
+        # Incidental components are now cached; bypass the target lookup to avoid self-validation.
+        bigq, smallq = split_qlabel(S,candidate.qlabel)
+        x = getNsave_irep(S,RT,bigq;verbose); y = getNsave_irep(S,RT,smallq;verbose)
+        Sl,Sz,_,wi = tensor_prod_reps(x,y;verbose)
+        canonical = get_irep_frommw(S,Sl,Sz,x.innerprod,y.innerprod,
+            qlab2mwz(S,candidate.qlabel),wi;verbose)
         same_irep_fields(candidate,canonical) || error("Canonical Irep mismatch for $S $(candidate.qlabel)")
     end
     return length(candidates)

@@ -276,23 +276,55 @@ function construct_fundamental(::Type{S}, ::Type{RT}, k::Int; candidates=nothing
 end
 
 """
-    _orthogonal_remainder(v, basis, metric) -> Vector
+    _irep_mwstate(index, dimension, blocks, metric1, metric2, weight_info) -> Vector
 
-Project an integer candidate off mutually metric-orthogonal stored columns.
-Clear denominators by integer cross multiplication and primitive rescaling;
-no rational vector or nonexact division is introduced.
+Project a standard basis candidate off previously accepted multiplet blocks.
+Each block stores `(basis, inverse_metric, inverse_factor, highest_norm)`;
+its Gram matrix is `highest_norm` times the normalized irrep metric. Follow
+`get_mwstate`'s integer numerator/denominator cancellation and return a primitive
+residual (or zero), preserving its sign and the input blocks. No ambient metric
+or orthogonalized descendant basis is constructed.
 """
-function _orthogonal_remainder(v::Vector{RT}, basis::Vector{Vector{RT}}, metric::Matrix{RT}) where RT
-    v = copy(v)
-    for u in basis
-        overlap = dot(u,metric*v)
-        iszero(overlap) && continue
-        norm = dot(u,metric*u)
-        v = norm*v - overlap*u
+function _irep_mwstate(index::Int, d::Int,
+        blocks::Vector{Tuple{Matrix{RT},Matrix{RT},Rational{RT},BigInt}},
+        metric1::Dict{NTuple{NZ,Int},Matrix{RT}},
+        metric2::Dict{NTuple{NZ,Int},Matrix{RT}},
+        winfo::WeightInfo{NZ}) where {RT<:Integer,NZ}
+    v = zeros(RT,d); v[index] = 1
+    metric_vector, ist, ied = apply_metric(index,metric1,metric2,winfo)
+    denominator = BigInt(1)
+    for (B, inverse_metric, inverse_factor, highest_norm) in blocks
+        # Different multiplets are orthogonal, so all overlaps use the original e_index.
+        overlaps = transpose(view(B,ist:ied,:)) * metric_vector
+        coeff, factor = prodNcfac(inverse_metric,overlaps,inverse_factor,1//highest_norm)
+        ratio = denominator * factor
+        added = B * coeff
+        v .= ratio.den .* v .- ratio.num .* added
+        denominator *= ratio.den
         iszero(v) && return v
-        v = div.(v,gcd(v))
+        common = gcd(gcd(v),denominator)
+        v .= div.(v,common)
+        denominator = div(denominator,common)
     end
+    _, v = divcfac(v)
     return v
+end
+
+"""
+    _save_incidental_irep(rep; verbose=VERBOSE[])
+
+Cache a completed normalized component encountered before the requested irrep.
+Preserve an existing entry and require exact canonical-field agreement with it;
+never publish a partially constructed component.
+"""
+function _save_incidental_irep(rep::Irep{S,NL,NZ,RT}; verbose=VERBOSE[]) where {S,NL,NZ,RT}
+    cached = load_irep_sqlite(S,RT,rep.qlabel;verbose)
+    if isnothing(cached)
+        save_irep_sqlite(rep;verbose)
+    else
+        same_irep_fields(rep,cached) || error("Canonical Irep mismatch for $S $(rep.qlabel)")
+    end
+    return nothing
 end
 
 """
@@ -301,8 +333,10 @@ end
 Extract the component with explicit highest weight `mw` from an ordered
 product, constructing all preceding multiplets first. The caller converts its
 target q-label with `qlab2mwz(S, qlabel)`. Select copies by exact projection of
-standard basis vectors in index order. Optional `candidates` collects nonfundamental normalized irreps
-without saving them. Optional `copies` collects every target copy before returning
+standard basis vectors in index order using `get_mwstate`-style block projection
+at dominant weights. Completed preceding components are normalized and cached.
+Optional `candidates` collects nonfundamental normalized irreps for independent
+canonical validation. Optional `copies` collects every target copy before returning
 the selected copy; errors propagate and absent targets are rejected.
 """
 function get_irep_frommw(::Type{S},
@@ -323,24 +357,22 @@ function get_irep_frommw(::Type{S},
         copies === nothing || push!(copies,rep)
         return rep
     end
-    metrics = Dict{NTuple{NZ,Int},Matrix{RT}}()
-    found = Dict(w => Vector{RT}[] for w in weights)
+    # Only dominant weights can start a component; inverse metrics exist at these weights.
+    filter!(w -> !rev_less(w,mw) && all(>=(0),getqlabel(S,w)),weights)
+    found = Dict(w => Tuple{Matrix{RT},Matrix{RT},Rational{RT},BigInt}[] for w in weights)
+    found_dims = Dict(w => 0 for w in weights)
     target_copies = 0
     selected = nothing
     for w in weights
-        rev_less(w,mw) && break
         d = Sz[w][2]-Sz[w][1]+1
-        if !haskey(metrics,w)
-            metrics[w] = get_innerprodmat(S,RT,w,Matrix{RT}(I,d,d),d,metric1,metric2,winfo; verbose)
-        end
         for index in 1:d
-            length(found[w]) == d && break
-            v = zeros(RT,d); v[index] = 1
-            v = _orthogonal_remainder(v,found[w],metrics[w])
+            found_dims[w] == d && break
+            v = _irep_mwstate(index,d,found[w],metric1,metric2,winfo[w])
             iszero(v) && continue
-            all(>=(0),getqlabel(S,w)) || error("Residual product state is not highest weight")
+            highest_norm = BigInt(inprod(BigInt.(v),BigInt.(v),metric1,metric2,winfo[w],nothing;verbose))
             rep, bases = _irep_component(S,Sl,Sz,metric1,metric2,w,v,winfo; verbose)
             if candidates !== nothing && sum(rep.qlabel)>1; push!(candidates,rep); end
+            w == mw || _save_incidental_irep(rep;verbose)
             if w == mw
                 target_copies += 1
                 if target_copies == copy_index
@@ -349,18 +381,15 @@ function get_irep_frommw(::Type{S},
                 end
                 copies === nothing || push!(copies,rep)
             end
-            for z in sorted_zvals(bases)
-                B = bases[z]; zd = size(B,1)
-                if !haskey(metrics,z)
-                    metrics[z] = get_innerprodmat(S,RT,z,Matrix{RT}(I,zd,zd),zd,metric1,metric2,winfo; verbose)
-                end
-                for j in axes(B,2)
-                    u = _orthogonal_remainder(B[:,j],found[z],metrics[z])
-                    iszero(u) && error("Dependent multiplet column")
-                    push!(found[z],u)
-                end
+            for (z,B) in bases
+                haskey(found,z) || continue
+                inverse_metric, inverse_factor = rep.inv_innerprod[z]
+                push!(found[z],(B,inverse_metric,inverse_factor,highest_norm))
+                found_dims[z] += size(B,2)
             end
         end
+        # No later candidate needs this weight's embeddings.
+        delete!(found,w)
     end
     selected === nothing || return selected
     throw(ArgumentError("Target irrep or requested copy absent from product"))
